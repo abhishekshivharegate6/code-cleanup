@@ -119,6 +119,16 @@ def _in_open_quote(text: str) -> bool:
     return in_sq or in_dq
 
 
+def extract_sh_vars(sh_text: str) -> dict:
+    """Extract simple VAR="value" or VAR='value' assignments from a shell script."""
+    result: dict = {}
+    for m in re.finditer(r'^([A-Za-z_]\w*)="([^"]*)"', sh_text, re.MULTILINE):
+        result[m.group(1)] = m.group(2)
+    for m in re.finditer(r"^([A-Za-z_]\w*)='([^']*)'", sh_text, re.MULTILINE):
+        result[m.group(1)] = m.group(2)
+    return result
+
+
 def parse_curl_commands(sh_text: str) -> List[str]:
     """Return each curl invocation as a single string (continuations joined)."""
     # Join \ line continuations first
@@ -219,6 +229,7 @@ def run_curl(
     original_url: str,
     timeout: int,
     ignore_ssl: bool,
+    sh_vars: Optional[dict] = None,
 ) -> Tuple[int, str, str]:
     """
     Execute the curl command against *base_url*.
@@ -232,6 +243,8 @@ def run_curl(
     tmp = tempfile.NamedTemporaryFile(mode="w", suffix=".sh", delete=False)
     try:
         tmp.write("#!/usr/bin/env bash\n")
+        for k, v in (sh_vars or {}).items():
+            tmp.write(f'{k}="{v}"\n')
         tmp.write(cmd)
         tmp.write("\n")
         tmp.close()
@@ -395,11 +408,15 @@ def parse_args() -> argparse.Namespace:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    p.add_argument("--sh",       required=True, metavar="FILE",
+    p.add_argument("--ui",   action="store_true",
+                   help="Launch the web UI in your browser")
+    p.add_argument("--port", type=int, default=7653, metavar="PORT",
+                   help="Port for the web UI (default: 7653)")
+    p.add_argument("--sh",       default=None, metavar="FILE",
                    help="Shell script containing curl commands to test")
-    p.add_argument("--local",    required=True, metavar="URL",
+    p.add_argument("--local",    default=None, metavar="URL",
                    help="Local server base URL  (e.g. http://localhost:5000)")
-    p.add_argument("--remote",   required=True, metavar="URL",
+    p.add_argument("--remote",   default=None, metavar="URL",
                    help="Remote/deployed server base URL")
     p.add_argument("--timeout",  type=int, default=30, metavar="SEC",
                    help="Per-request timeout in seconds (default: 30)")
@@ -418,17 +435,28 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
 
+    if args.ui:
+        from gate6_code_extractor.parity_webui import launch
+        launch(port=args.port)
+        return
+
+    if not args.sh or not args.local or not args.remote:
+        print("ERROR: --sh, --local and --remote are required (or use --ui).", file=sys.stderr)
+        sys.exit(1)
+
     sh_path = Path(args.sh)
     if not sh_path.exists():
         print(f"ERROR: sh file not found: {sh_path}", file=sys.stderr)
         sys.exit(1)
 
     sh_text = sh_path.read_text(encoding="utf-8")
+    sh_vars = extract_sh_vars(sh_text)
 
-    # Expand shell variable if user told us what it is
-    if args.sh_base:
-        sh_text = sh_text.replace("${BASE_URL}", args.sh_base)
-        sh_text = sh_text.replace("$BASE_URL",   args.sh_base)
+    # Expand BASE_URL: prefer --sh-base flag, fall back to value found in script
+    sh_base = args.sh_base or sh_vars.get("BASE_URL")
+    if sh_base:
+        sh_text = sh_text.replace("${BASE_URL}", sh_base)
+        sh_text = sh_text.replace("$BASE_URL",   sh_base)
 
     cmds = parse_curl_commands(sh_text)
     if not cmds:
@@ -472,14 +500,14 @@ def main() -> None:
         if not url:
             _progress(i, n, passed_count, i - passed_count - skipped, f"({i+1}/{n}) — skipping, no URL found")
             skipped += 1
-            results.append((f"(no URL) {cmd[:50]}", False, "", [yellow("could not extract URL")]))
+            results.append((f"(no URL) {cmd[:50]}", False, "", [yellow("could not extract URL")], "", "", cmd))
             continue
 
         label = make_label(cmd, url)
         _progress(i, n, passed_count, i - passed_count - skipped, label)
 
-        l_result = run_curl(cmd, args.local,  url, args.timeout, args.ignore_ssl)
-        r_result = run_curl(cmd, args.remote, url, args.timeout, args.ignore_ssl)
+        l_result = run_curl(cmd, args.local,  url, args.timeout, args.ignore_ssl, sh_vars)
+        r_result = run_curl(cmd, args.remote, url, args.timeout, args.ignore_ssl, sh_vars)
 
         if save_dir:
             slug = re.sub(r"[^a-zA-Z0-9_-]", "_", label)[:60]
@@ -493,7 +521,7 @@ def main() -> None:
             )
 
         ok, status_txt, diffs = compare(l_result, r_result, args.exact)
-        results.append((label, ok, status_txt, diffs))
+        results.append((label, ok, status_txt, diffs, l_result[1], r_result[1], cmd))
         if ok:
             passed_count += 1
 
@@ -524,7 +552,13 @@ def main() -> None:
     print()
     print(f"  {bold('Results')}")
     print(f"  {'─' * W}")
-    for idx, (label, ok, status_txt, diffs) in enumerate(results, 1):
+    def _fmt_body(b: str) -> str:
+        try:
+            return json.dumps(json.loads(b), indent=2)
+        except Exception:
+            return b
+
+    for idx, (label, ok, status_txt, diffs, l_body, r_body, curl_cmd) in enumerate(results, 1):
         icon  = green("✓") if ok else red("✗")
         parts = label.split(" ", 1)
         if len(parts) == 2:
@@ -537,8 +571,16 @@ def main() -> None:
         else:
             lbl = label if len(label) <= MAX_PATH + 8 else label[:MAX_PATH + 7] + "…"
             print(f"  {dim(f'{idx:>2}.')}  {icon}  {dim('------')} {lbl}")
+        print(f"{DIFF_INDENT}{dim('curl →')} {dim(curl_cmd[:120])}")
         for d in diffs:
             print(f"{DIFF_INDENT}{yellow(d.strip())}")
+        if not ok and (l_body or r_body):
+            print(f"{DIFF_INDENT}{dim('local  →')}")
+            for line in _fmt_body(l_body).splitlines()[:40]:
+                print(f"{DIFF_INDENT}  {cyan(line)}")
+            print(f"{DIFF_INDENT}{dim('remote →')}")
+            for line in _fmt_body(r_body).splitlines()[:40]:
+                print(f"{DIFF_INDENT}  {magenta(line)}")
     print(f"  {'─' * W}")
 
     # ── Summary ─────────────────────────────────────────────────────────────

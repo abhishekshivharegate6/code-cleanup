@@ -521,8 +521,8 @@ class _Handler(BaseHTTPRequestHandler):
 
         src_root_s  = (params.get("src_root")   or ["src"])[0]
         route_s     = (params.get("route_file") or [""])[0]
-        src_root    = Path(src_root_s).resolve()
-        route_file  = Path(route_s).resolve() if route_s else src_root / "route.py"
+        src_root    = (_launch_cwd / src_root_s).resolve()
+        route_file  = (_launch_cwd / route_s).resolve() if route_s else src_root / "route.py"
 
         if not route_file.exists():
             self._json({"error": f"Route file not found: {route_file}"}, 404)
@@ -555,17 +555,20 @@ class _Handler(BaseHTTPRequestHandler):
 
         _reset()
 
+        src_root_s = params.get("src_root", "src")
+        route_s    = params.get("route_file", "")
+        src_root   = str((_launch_cwd / src_root_s).resolve())
         cmd = [
             sys.executable, "-u", "-m", "gate6_code_extractor",
             "--endpoints", *endpoints,
-            "--src-root",    params.get("src_root", "src"),
+            "--src-root",    src_root,
             "--entry-module", params.get("entry_module", "api"),
             "--no-entry-prompt",
         ]
         if params.get("venv"):
-            cmd += ["--venv", params["venv"]]
-        if params.get("route_file"):
-            cmd += ["--route-file", params["route_file"]]
+            cmd += ["--venv", str((_launch_cwd / params["venv"]).resolve())]
+        if route_s:
+            cmd += ["--route-file", str((_launch_cwd / route_s).resolve())]
         if params.get("dry_run", True):
             cmd.append("--dry-run")
         if params.get("prune_routes", True):
@@ -609,7 +612,12 @@ class _Handler(BaseHTTPRequestHandler):
 # Public entry point
 # ---------------------------------------------------------------------------
 
+_launch_cwd: Path = Path.cwd()
+
+
 def launch(port: int = 7652) -> None:
+    global _launch_cwd
+    _launch_cwd = Path.cwd()
     server = ThreadingHTTPServer(("127.0.0.1", port), _Handler)
     url = f"http://127.0.0.1:{port}/"
     print(f"[UI]  Web UI  →  {url}")

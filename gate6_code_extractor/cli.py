@@ -667,10 +667,10 @@ def remove_unused_imports_pass(kept_files: Set[Path], src_root: Path, dry_run: b
         removed = remove_unused_imports_from_file(f, src_root, dry_run)
         if removed > 0:
             total += removed
-            if not dry_run:
-                modified.append(f)
+            modified.append(f)
 
-    log("INFO", f"Unused import cleanup: {total} import names removed across {len(modified)} files")
+    action = "Would remove" if dry_run else "Removed"
+    log("INFO", f"Unused import cleanup: {action} {total} import names across {len(modified)} files")
     return total
 
 
@@ -957,12 +957,15 @@ def main() -> None:
     log("STEP", "6/6  Applying changes")
 
     if args.dry_run:
-        log("DRY-RUN", f"Would delete {len(unused)} files — no changes made")
+        log("DRY-RUN", "=" * 55)
+        log("DRY-RUN", f"  Files that would be DELETED : {len(unused)}")
         if args.remove_unused_imports:
             log("STEP", "7/7  Dry-run: scanning for unused imports in kept files")
             kept_files = {f for f in src_root.rglob("*.py")
                           if "__pycache__" not in f.parts and f not in unused}
             remove_unused_imports_pass(kept_files, src_root, dry_run=True)
+        log("DRY-RUN", "  No changes were made — remove --dry-run to apply")
+        log("DRY-RUN", "=" * 55)
         log_path = flush_log(log_dir, run_number)
         print(f"\nLog written to: {log_path}")
         return

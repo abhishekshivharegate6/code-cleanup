@@ -17,6 +17,7 @@ classifiers = [
 
 [project.scripts]
 g6-extract = "gate6_code_extractor.cli:main"
+g6-parity = "gate6_code_extractor.parity:main"
 
 [tool.setuptools.packages.find]
 where = ["."]

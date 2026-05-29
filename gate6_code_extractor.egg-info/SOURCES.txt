@@ -3,6 +3,8 @@ pyproject.toml
 gate6_code_extractor/__init__.py
 gate6_code_extractor/__main__.py
 gate6_code_extractor/cli.py
+gate6_code_extractor/parity.py
+gate6_code_extractor/parity_webui.py
 gate6_code_extractor/webui.py
 gate6_code_extractor.egg-info/PKG-INFO
 gate6_code_extractor.egg-info/SOURCES.txt
